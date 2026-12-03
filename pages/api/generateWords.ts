@@ -300,13 +300,31 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     return res.status(405).json({ error: "Method Not Allowed" });
   }
 
-  const { count = 5, excludeWords = [] } = req.body;
+  const { count = 5, excludeWords = [], levelFilter = "mix", topicFilter = "all" } = req.body;
   const requestedCount = Number.isInteger(count) ? Math.min(10, Math.max(1, count)) : 5;
+  const normalizedLevel = levelFilter === "B2" || levelFilter === "C1" ? levelFilter : "mix";
+  const normalizedTopic = typeof topicFilter === "string" && topicFilter.trim() ? topicFilter.trim() : "all";
   const excludedWords = new Set(
     Array.isArray(excludeWords) ? excludeWords.map((word: string) => word.toLowerCase()) : []
   );
   const availableFallbackWords = ALL_FALLBACK_WORDS.filter((word) => !excludedWords.has(word.text.toLowerCase()));
-  const fallbackWords = shuffle(availableFallbackWords).slice(0, requestedCount);
+  const levelMatchedFallback =
+    normalizedLevel === "mix"
+      ? availableFallbackWords
+      : availableFallbackWords.filter((word) => word.level === normalizedLevel);
+  const topicMatchedFallback =
+    normalizedTopic === "all"
+      ? levelMatchedFallback
+      : levelMatchedFallback.filter((word) =>
+          (word.theme || "").toLowerCase().includes(normalizedTopic.toLowerCase())
+        );
+  const fallbackPool =
+    topicMatchedFallback.length > 0
+      ? topicMatchedFallback
+      : levelMatchedFallback.length > 0
+      ? levelMatchedFallback
+      : availableFallbackWords;
+  const fallbackWords = shuffle(fallbackPool).slice(0, requestedCount);
   const apiKey = process.env.GEMINI_API_KEY;
 
   if (!apiKey || apiKey === "YOUR_GEMINI_API_KEY") {
@@ -320,10 +338,22 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       model: process.env.GEMINI_MODEL || "gemini-2.0-flash",
     });
 
-    const prompt = `You are an expert English vocabulary coach for Czech speakers learning on the go.
-Generate ${requestedCount} engaging English vocabulary words, idioms, or phrasal verbs smoothly mixed between B2 (Upper-Intermediate) and C1 (Advanced) levels.
+    const levelInstruction =
+      normalizedLevel === "B2"
+        ? "strictly at the B2 (Upper-Intermediate) level"
+        : normalizedLevel === "C1"
+        ? "strictly at the C1 (Advanced) level"
+        : "smoothly mixed between B2 (Upper-Intermediate) and C1 (Advanced) levels";
 
-Choose vocabulary randomly from a broad mix of unrelated topics and practical situations, such as work, travel, food, relationships, health, technology, nature, culture, money, and everyday life. Do not make the batch seasonal or stick to a single topic. When the batch has at least four words, use at least four different themes and avoid repeating a theme within the batch when possible.
+    const topicInstruction =
+      normalizedTopic === "all"
+        ? "Choose vocabulary randomly from a broad mix of unrelated topics and practical situations, such as work, travel, food, relationships, health, technology, nature, culture, money, and everyday life. Do not make the batch seasonal or stick to a single topic. When the batch has at least four words, use at least four different themes and avoid repeating a theme within the batch when possible."
+        : `Focus the vocabulary specifically on the topic: "${normalizedTopic}". Set the "theme" tag to "${normalizedTopic}" (or a closely related short Czech label).`;
+
+    const prompt = `You are an expert English vocabulary coach for Czech speakers learning on the go.
+Generate ${requestedCount} engaging English vocabulary words, idioms, or phrasal verbs ${levelInstruction}.
+
+${topicInstruction}
 
 Exclude these already practiced words: ${JSON.stringify(excludeWords.slice(-40))}.
 

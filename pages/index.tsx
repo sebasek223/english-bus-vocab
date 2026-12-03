@@ -78,6 +78,21 @@ const FONT_SCALE_MIN = 85;
 const FONT_SCALE_MAX = 125;
 const FONT_SCALE_STEP = 5;
 const ACTIVE_QUEUE_STORAGE_KEY = "vocab_active_queue_v1";
+const LEVEL_FILTER_KEY = "vocab_level_filter_v1";
+const TOPIC_FILTER_KEY = "vocab_topic_filter_v1";
+
+type LevelFilter = "mix" | "B2" | "C1";
+
+const TOPIC_OPTIONS: { value: string; label: string }[] = [
+  { value: "all", label: "Všechna témata" },
+  { value: "Práce", label: "Práce & Byznys" },
+  { value: "Každodenní život", label: "Každodenní život" },
+  { value: "Cestování", label: "Cestování" },
+  { value: "Technologie", label: "Technologie" },
+  { value: "Vztahy", label: "Vztahy & Komunikace" },
+  { value: "Příroda", label: "Příroda & Zdraví" },
+  { value: "Myšlení", label: "Myšlení & Psychologie" },
+];
 
 function getLocalDateKey(date = new Date()): string {
   const year = date.getFullYear();
@@ -188,6 +203,8 @@ export default function Home() {
   const [theme, setTheme] = useState<"dark" | "light">("dark");
   const [flipMode, setFlipMode] = useState<"tap" | "hold">("tap");
   const [fontScale, setFontScale] = useState(100);
+  const [levelFilter, setLevelFilter] = useState<LevelFilter>("mix");
+  const [topicFilter, setTopicFilter] = useState<string>("all");
 
   // Touch / Drag Swipe state
   const [dragOffset, setDragOffset] = useState({ x: 0, y: 0 });
@@ -291,11 +308,17 @@ export default function Home() {
         localStorage.setItem("vocab_last_date", today);
       }
 
+      const savedLevel = localStorage.getItem(LEVEL_FILTER_KEY);
+      const initialLevel: LevelFilter = savedLevel === "B2" || savedLevel === "C1" ? savedLevel : "mix";
+      const initialTopic = localStorage.getItem(TOPIC_FILTER_KEY) || "all";
+      setLevelFilter(initialLevel);
+      setTopicFilter(initialTopic);
+
       if (Array.isArray(savedQueue) && savedQueue.length > 0) {
         setWords(savedQueue);
         setCurrentIndex(0);
       } else {
-        fetchSmartWordsQueue(savedSRS);
+        fetchSmartWordsQueue(savedSRS, initialLevel, initialTopic);
       }
       setHasLoadedPersistence(true);
     }
@@ -411,8 +434,69 @@ export default function Home() {
   const handleConfirmResetQueue = () => {
     if (typeof window !== "undefined") {
       localStorage.removeItem(ACTIVE_QUEUE_STORAGE_KEY);
-      window.location.reload();
     }
+    setShowResetModal(false);
+    fetchSmartWordsQueue(srsRecords, levelFilter, topicFilter);
+  };
+
+  const handleLevelFilterChange = (nextLevel: LevelFilter) => {
+    setLevelFilter(nextLevel);
+    if (typeof window !== "undefined") {
+      localStorage.setItem(LEVEL_FILTER_KEY, nextLevel);
+      localStorage.removeItem(ACTIVE_QUEUE_STORAGE_KEY);
+    }
+    fetchSmartWordsQueue(srsRecords, nextLevel, topicFilter);
+  };
+
+  const handleTopicFilterChange = (nextTopic: string) => {
+    setTopicFilter(nextTopic);
+    if (typeof window !== "undefined") {
+      localStorage.setItem(TOPIC_FILTER_KEY, nextTopic);
+      localStorage.removeItem(ACTIVE_QUEUE_STORAGE_KEY);
+    }
+    fetchSmartWordsQueue(srsRecords, levelFilter, nextTopic);
+  };
+
+  const handleResetSrsWord = (wordText: string) => {
+    const today = getLocalDateKey();
+    const updated = srsRecords.map((record) =>
+      record.text.toLowerCase() === wordText.toLowerCase()
+        ? { ...record, stage: 0, nextReviewDate: today }
+        : record
+    );
+    setSrsRecords(updated);
+    localStorage.setItem("vocab_srs_records_v1", JSON.stringify(updated));
+
+    const target = updated.find((r) => r.text.toLowerCase() === wordText.toLowerCase());
+    if (target) {
+      const alreadyInQueue = words.some((w) => w.text.toLowerCase() === wordText.toLowerCase());
+      if (!alreadyInQueue) {
+        const queuedWord: VocabWord = {
+          id: `srs_${target.text}`,
+          text: target.text,
+          phonetic: target.phonetic || "",
+          czechTranslation: target.czech,
+          definition: target.definition || "Opakování podle křivky zapomínání",
+          collocations: target.collocations || [],
+          examples: target.examples || [],
+          level: target.level,
+          theme: target.theme || "Slovní zásoba",
+          direction: "en-to-cz",
+          reviewStage: 0,
+        };
+        setWords((prev) => [queuedWord, ...prev]);
+        setCurrentIndex(0);
+      }
+    }
+  };
+
+  const handleRemoveSrsWord = (wordText: string) => {
+    const updated = srsRecords.filter(
+      (record) => record.text.toLowerCase() !== wordText.toLowerCase()
+    );
+    setSrsRecords(updated);
+    localStorage.setItem("vocab_srs_records_v1", JSON.stringify(updated));
+    setWords((prev) => prev.filter((w) => w.text.toLowerCase() !== wordText.toLowerCase()));
   };
 
   const handleInstallClick = async () => {
@@ -428,7 +512,11 @@ export default function Home() {
   };
 
   // Smart SRS Queue
-  const fetchSmartWordsQueue = async (currentSRS = srsRecords) => {
+  const fetchSmartWordsQueue = async (
+    currentSRS = srsRecords,
+    activeLevel: LevelFilter = levelFilter,
+    activeTopic: string = topicFilter
+  ) => {
     setIsLoading(true);
     setLoadError(null);
     setShowAnswer(false);
@@ -465,7 +553,12 @@ export default function Home() {
       const res = await fetch("/api/generateWords", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ count: neededNewCount, excludeWords: excludeList }),
+        body: JSON.stringify({
+          count: neededNewCount,
+          excludeWords: excludeList,
+          levelFilter: activeLevel,
+          topicFilter: activeTopic,
+        }),
       });
       if (!res.ok) {
         throw new Error(`Server vrátil chybu ${res.status}.`);
@@ -669,6 +762,10 @@ export default function Home() {
   const handleTouchStart = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!currentWord || isFlyingOut) return;
     if (e.pointerType === "mouse" && e.button !== 0) return;
+    const targetEl = e.target as HTMLElement | null;
+    if (targetEl?.closest("button, a, input, textarea, select, [data-no-flip]")) {
+      return;
+    }
     canFlipFromPointerRef.current = Array.from(
       e.currentTarget.querySelectorAll("[data-card-flip-target]")
     ).some((flipTarget) => flipTarget.contains(e.target as Node));
@@ -947,7 +1044,7 @@ export default function Home() {
         <main style={{ flex: 1, padding: "10px 14px", display: "flex", flexDirection: "column", overflow: "hidden", minHeight: 0 }}>
           {currentTab === "vocab" && (
             <div style={{ flex: 1, display: "flex", flexDirection: "column", justifyContent: "space-between", minHeight: 0 }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "6px" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "6px", gap: "8px" }}>
                 <div
                   style={{
                     background: "rgba(99, 102, 241, 0.12)",
@@ -960,15 +1057,94 @@ export default function Home() {
                     display: "flex",
                     alignItems: "center",
                     gap: "4px",
+                    minWidth: 0,
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                    whiteSpace: "nowrap",
                   }}
                 >
                   <span>{stageLabels[currentStage]?.icon || "✨"}</span>
                   <span>{currentWord?.theme || stageLabels[currentStage]?.label || "B2 & C1 Mix"}</span>
                 </div>
 
-                <div style={{ fontSize: "0.8rem", color: "#94a3b8", fontWeight: "600" }}>
-                  Dnes: <strong style={{ color: "#38bdf8" }}>{learnedToday}/{dailyTarget}</strong>
+                <div style={{ display: "flex", alignItems: "center", gap: "8px", flexShrink: 0 }}>
+                  <div style={{ fontSize: "0.8rem", color: "#94a3b8", fontWeight: "600" }}>
+                    Dnes: <strong style={{ color: "#38bdf8" }}>{learnedToday}/{dailyTarget}</strong>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowResetModal(true)}
+                    aria-label="Vyčistit a obnovit frontu"
+                    title="Vyčistit a obnovit frontu"
+                    style={{
+                      padding: "4px 8px",
+                      borderRadius: "8px",
+                      border: "1px solid rgba(255, 255, 255, 0.14)",
+                      background: "rgba(255, 255, 255, 0.06)",
+                      color: "#cbd5e1",
+                      fontSize: "0.74rem",
+                      fontWeight: "700",
+                      cursor: "pointer",
+                      display: "flex",
+                      alignItems: "center",
+                      gap: "4px",
+                    }}
+                  >
+                    🔄 Fronta
+                  </button>
                 </div>
+              </div>
+
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", marginBottom: "6px" }}>
+                <div style={{ display: "flex", gap: "4px" }} role="group" aria-label="Filtr úrovně">
+                  {(["mix", "B2", "C1"] as LevelFilter[]).map((lvl) => {
+                    const active = levelFilter === lvl;
+                    return (
+                      <button
+                        key={lvl}
+                        type="button"
+                        onClick={() => handleLevelFilterChange(lvl)}
+                        aria-pressed={active}
+                        style={{
+                          padding: "3px 8px",
+                          borderRadius: "8px",
+                          border: active ? "1px solid rgba(99, 102, 241, 0.55)" : "1px solid rgba(255, 255, 255, 0.1)",
+                          background: active ? "rgba(99, 102, 241, 0.22)" : "rgba(255, 255, 255, 0.04)",
+                          color: active ? "#c7d2fe" : "#94a3b8",
+                          fontSize: "0.72rem",
+                          fontWeight: "700",
+                          cursor: "pointer",
+                        }}
+                      >
+                        {lvl === "mix" ? "Mix" : lvl}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <select
+                  aria-label="Zaměření tématu"
+                  value={topicFilter}
+                  onChange={(e) => handleTopicFilterChange(e.target.value)}
+                  style={{
+                    flex: 1,
+                    maxWidth: "190px",
+                    padding: "4px 8px",
+                    borderRadius: "8px",
+                    border: "1px solid rgba(255, 255, 255, 0.12)",
+                    background: "rgba(15, 23, 42, 0.85)",
+                    color: "#cbd5e1",
+                    fontSize: "0.72rem",
+                    fontWeight: "600",
+                    cursor: "pointer",
+                  }}
+                >
+                  {TOPIC_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
               </div>
 
               <div
@@ -1109,6 +1285,8 @@ export default function Home() {
                         </div>
 
                         <button
+                          type="button"
+                          onPointerDown={(e) => e.stopPropagation()}
                           onClick={(e) => {
                             e.stopPropagation();
                             playAudio(currentWord.text);
@@ -1143,6 +1321,9 @@ export default function Home() {
                         aria-label={showAnswer ? "Skrýt odpověď" : "Odhalit odpověď"}
                         aria-expanded={showAnswer}
                         onKeyDown={(event) => {
+                          if ((event.target as HTMLElement | null)?.closest("button, a, input, textarea, select, [data-no-flip]")) {
+                            return;
+                          }
                           if (event.key === "Enter" || event.key === " ") {
                             event.preventDefault();
                             handleFlip();
@@ -1172,6 +1353,9 @@ export default function Home() {
                         aria-hidden={!showAnswer}
                         aria-label="Skrýt odpověď"
                         onKeyDown={(event) => {
+                          if ((event.target as HTMLElement | null)?.closest("button, a, input, textarea, select, [data-no-flip]")) {
+                            return;
+                          }
                           if (event.key === "Enter" || event.key === " ") {
                             event.preventDefault();
                             handleFlip();
@@ -1195,6 +1379,8 @@ export default function Home() {
                             </span>
                           </div>
                           <button
+                            type="button"
+                            onPointerDown={(e) => e.stopPropagation()}
                             onClick={(e) => {
                               e.stopPropagation();
                               playAudio(currentWord.text);
@@ -1266,7 +1452,37 @@ export default function Home() {
                             {currentWord.examples && currentWord.examples.length > 0 ? (
                               currentWord.examples.map((example, idx) => (
                                 <div key={idx} className="review-back-example-row">
-                                  <p className="review-back-example-en">{example.en}</p>
+                                  <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: "8px" }}>
+                                    <p className="review-back-example-en" style={{ flex: 1 }}>{example.en}</p>
+                                    {example.en && (
+                                      <button
+                                        type="button"
+                                        onPointerDown={(e) => e.stopPropagation()}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          playAudio(example.en);
+                                        }}
+                                        aria-label="Poslechnout příkladovou větu"
+                                        title="Poslechnout větu"
+                                        style={{
+                                          background: "rgba(255, 255, 255, 0.08)",
+                                          border: "none",
+                                          borderRadius: "50%",
+                                          width: "30px",
+                                          height: "30px",
+                                          fontSize: "0.9rem",
+                                          cursor: "pointer",
+                                          color: isPlayingAudio ? "#818cf8" : "#cbd5e1",
+                                          display: "flex",
+                                          alignItems: "center",
+                                          justifyContent: "center",
+                                          flexShrink: 0,
+                                        }}
+                                      >
+                                        🔊
+                                      </button>
+                                    )}
+                                  </div>
                                   {example.cz && <p className="review-back-example-cz">{example.cz}</p>}
                                 </div>
                               ))
@@ -1691,30 +1907,65 @@ export default function Home() {
                   </div>
                 ) : (
                   <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-                    {srsRecords.slice().reverse().map((item, idx) => (
+                    {srsRecords.slice().reverse().map((item) => (
                       <div
-                        key={idx}
+                        key={item.text}
                         style={{
                           display: "flex",
                           justifyContent: "space-between",
                           alignItems: "center",
+                          gap: "8px",
                           padding: "5px 8px",
                           background: "rgba(255, 255, 255, 0.03)",
                           borderRadius: "8px",
                           fontSize: "0.76rem",
                         }}
                       >
-                        <div>
+                        <div style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                           <strong style={{ color: "#ffffff" }}>{item.text}</strong>
                           <span style={{ color: "#64748b", marginLeft: "6px" }}>• {item.czech}</span>
                         </div>
-                        <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+                        <div style={{ display: "flex", gap: "6px", alignItems: "center", flexShrink: 0 }}>
                           <span style={{ fontSize: "0.62rem", color: stageLabels[item.stage]?.color || "#94a3b8", fontWeight: "700" }}>
                             {stageLabels[item.stage]?.icon} Fáze {item.stage}
                           </span>
                           <span style={{ fontSize: "0.62rem", fontWeight: "700", color: item.level === "C1" ? "#fbbf24" : "#818cf8" }}>
                             {item.level}
                           </span>
+                          <button
+                            type="button"
+                            onClick={() => handleResetSrsWord(item.text)}
+                            aria-label={`Vrátit slovo ${item.text} k opakování`}
+                            title="Vrátit k opakování"
+                            style={{
+                              background: "rgba(245, 158, 11, 0.14)",
+                              border: "1px solid rgba(245, 158, 11, 0.3)",
+                              borderRadius: "6px",
+                              padding: "2px 6px",
+                              fontSize: "0.68rem",
+                              color: "#fbbf24",
+                              cursor: "pointer",
+                            }}
+                          >
+                            🔄
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveSrsWord(item.text)}
+                            aria-label={`Vyřadit slovo ${item.text}`}
+                            title="Vyřadit ze slovníku"
+                            style={{
+                              background: "rgba(239, 68, 68, 0.14)",
+                              border: "1px solid rgba(239, 68, 68, 0.3)",
+                              borderRadius: "6px",
+                              padding: "2px 6px",
+                              fontSize: "0.68rem",
+                              color: "#fca5a5",
+                              cursor: "pointer",
+                            }}
+                          >
+                            🗑️
+                          </button>
                         </div>
                       </div>
                     ))}
